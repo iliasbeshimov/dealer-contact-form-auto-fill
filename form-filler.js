@@ -24,15 +24,52 @@ class FormFiller {
                 keywords: ['phone', 'telephone', 'tel', 'mobile', 'cell']
             },
             zipCode: {
-                keywords: ['zip', 'zipcode', 'postal', 'postcode']
+                keywords: ['zip', 'zip code', 'zipcode', 'postal', 'postal code', 'postcode']
             },
             message: {
-                keywords: ['comment', 'comments', 'message', 'questions', 'details', 'additional information', 'your message', 'inquiry', 'note', 'notes', 'feedback', 'description', 'text']
+                keywords: ['comment', 'comments', 'message', 'questions', 'details', 'additional information', 'your message', 'inquiry', 'enquiry', 'note', 'notes', 'feedback', 'description', 'text']
             },
             preferredContact: {
                 keywords: ['contact', 'preferred', 'method']
+            },
+            purposeOfContact: {
+                keywords: ['purpose', 'department', 'send my message', 'message to', 'reason for contact']
             }
         };
+    }
+
+    async previewForm(profile) {
+        this.removePreview(); // Remove any existing preview
+        const detectedFields = this.detectAllFields();
+
+        for (const fieldType in detectedFields) {
+            const field = detectedFields[fieldType];
+            const value = this.getValueForFieldType(fieldType, profile);
+
+            if (value) {
+                const overlay = document.createElement('div');
+                overlay.className = 'dealer-autofill-preview-overlay';
+                overlay.textContent = value;
+                document.body.appendChild(overlay);
+
+                const rect = field.getBoundingClientRect();
+                overlay.style.top = `${window.scrollY + rect.top - overlay.offsetHeight - 5}px`;
+                overlay.style.left = `${window.scrollX + rect.left}px`;
+
+                field.classList.add('dealer-autofill-preview-field');
+            }
+        }
+
+        // Remove preview after 5 seconds
+        setTimeout(() => this.removePreview(), 5000);
+    }
+
+    removePreview() {
+        const overlays = document.querySelectorAll('.dealer-autofill-preview-overlay');
+        overlays.forEach(overlay => overlay.remove());
+
+        const fields = document.querySelectorAll('.dealer-autofill-preview-field');
+        fields.forEach(field => field.classList.remove('dealer-autofill-preview-field'));
     }
 
     async fillForm(profile) {
@@ -84,7 +121,6 @@ class FormFiller {
 
             if (result.success) {
                 result.message = `Successfully filled ${this.filledFields.size} fields`;
-                this.scrollToFirstField();
             } else {
                 result.message = this.errors.length > 0 ? this.errors[0] : 'No fields could be filled';
             }
@@ -100,87 +136,260 @@ class FormFiller {
     }
 
     detectAllFields() {
-        const detected = {};
-        const labels = document.querySelectorAll('label');
+        const forms = Array.from(document.querySelectorAll('form'));
+        let bestResult = { detected: {}, coverageScore: 0, filledTypes: 0, visibleFields: 0 };
 
-        for (const label of labels) {
-            const field = this.findFieldForLabel(label);
-            if (field && !this.isFieldDetected(field, detected)) {
-                const labelText = label.textContent.toLowerCase().trim();
-                for (const fieldType in this.fieldMappings) {
-                    const keywords = this.fieldMappings[fieldType].keywords;
-                    if (keywords.some(keyword => labelText.includes(keyword))) {
-                        detected[fieldType] = field;
-                        break;
-                    }
-                }
+        for (const form of forms) {
+            const result = this.detectFieldsWithinContainer(form);
+            if (this.isBetterDetectionResult(result, bestResult)) {
+                bestResult = result;
             }
         }
 
-        // Fallback for fields without labels
-        const allFields = document.querySelectorAll('input:not([type="hidden"]), textarea, select');
-        for (const field of allFields) {
-            if (!this.isFieldDetected(field, detected)) {
-                const placeholder = (field.placeholder || '').toLowerCase();
-                const ariaLabel = (field.getAttribute('aria-label') || '').toLowerCase();
-
-                for (const fieldType in this.fieldMappings) {
-                    const keywords = this.fieldMappings[fieldType].keywords;
-                    if (keywords.some(keyword => placeholder.includes(keyword) || ariaLabel.includes(keyword))) {
-                        if (!detected[fieldType]) {
-                            detected[fieldType] = field;
-                        }
-                    }
-                }
-            }
+        if (bestResult.filledTypes > 0) {
+            return bestResult.detected;
         }
 
-        return detected;
+        const fallbackResult = this.detectFieldsWithinContainer(document);
+        return fallbackResult.detected;
     }
 
-    findFieldForLabel(label) {
-        // 1. Check for 'for' attribute
-        const htmlFor = label.getAttribute('for');
-        if (htmlFor) {
-            const field = document.getElementById(htmlFor);
-            if (field) return field;
+    getScoresForField(field) {
+        const scores = {};
+        const label = this.findLabelForField(field);
+        const labelText = (label ? label.textContent : '').toLowerCase();
+        const id = (field.id || '').toLowerCase();
+        const name = (field.name || '').toLowerCase();
+        const placeholder = (field.placeholder || '').toLowerCase();
+        const ariaLabel = (field.getAttribute('aria-label') || '').toLowerCase();
+        const type = (field.type || '').toLowerCase();
+        const autocomplete = (field.getAttribute('autocomplete') || '').toLowerCase();
+        const labelAttr = (field.getAttribute('label') || '').toLowerCase();
+        const titleAttr = (field.getAttribute('title') || '').toLowerCase();
+        const dataLabelAttr = (field.getAttribute('data-label') || '').toLowerCase();
+        const dataNameAttr = (field.getAttribute('data-name') || '').toLowerCase();
+        const dataFieldNameAttr = (field.getAttribute('data-field-name') || '').toLowerCase();
+        const datasetText = this.getDatasetText(field);
+        const classText = (field.className || '').toLowerCase();
+        const ariaLabelledByText = this.getAssociatedText(field, 'aria-labelledby');
+        const ariaDescribedByText = this.getAssociatedText(field, 'aria-describedby');
+        const containerLabelText = this.getContainerLabelText(field);
+
+        for (const fieldType in this.fieldMappings) {
+            scores[fieldType] = 0;
+            const keywords = this.fieldMappings[fieldType].keywords;
+
+            const textCorpus = [
+                {text: id, weight: 3},
+                {text: name, weight: 3},
+                {text: autocomplete, weight: 4},
+                {text: type, weight: 4},
+                {text: labelText, weight: 2},
+                {text: ariaLabel, weight: 2},
+                {text: labelAttr, weight: 2},
+                {text: placeholder, weight: 1},
+                {text: titleAttr, weight: 1},
+                {text: dataLabelAttr, weight: 3},
+                {text: dataNameAttr, weight: 3},
+                {text: dataFieldNameAttr, weight: 2},
+                {text: datasetText, weight: 2},
+                {text: classText, weight: 1},
+                {text: ariaLabelledByText, weight: 2},
+                {text: ariaDescribedByText, weight: 1},
+                {text: containerLabelText, weight: 2}
+            ].filter(corpus => corpus.text);
+
+            for (const corpus of textCorpus) {
+                for (const keyword of keywords) {
+                    if (corpus.text.includes(keyword)) {
+                        scores[fieldType] += corpus.weight;
+                    }
+                }
+            }
         }
 
-        // 2. Check for wrapped field
-        const wrappedField = label.querySelector('input, textarea, select');
-        if (wrappedField) return wrappedField;
+        // Add bonus points for high-confidence attributes
+        if (type === 'tel' || autocomplete.includes('tel')) {
+            scores['phone'] = (scores['phone'] || 0) + 10;
+        }
+        if (type === 'email' || autocomplete.includes('email')) {
+            scores['email'] = (scores['email'] || 0) + 10;
+        }
+        if (autocomplete.includes('given-name')) {
+            scores['firstName'] = (scores['firstName'] || 0) + 10;
+        }
+        if (autocomplete.includes('family-name')) {
+            scores['lastName'] = (scores['lastName'] || 0) + 10;
+        }
+        if (autocomplete.includes('postal-code')) {
+            scores['zipCode'] = (scores['zipCode'] || 0) + 10;
+        }
 
-        // 3. Check for sibling field
-        let nextElement = label.nextElementSibling;
-        while (nextElement) {
-            if (nextElement.matches('input, textarea, select')) {
-                return nextElement;
+        return scores;
+    }
+
+    detectFieldsWithinContainer(container) {
+        const selector = 'input, textarea, select';
+        const allFields = container.querySelectorAll ? container.querySelectorAll(selector) : [];
+        const fieldBests = new Map();
+        let validFieldCount = 0;
+
+        for (const field of allFields) {
+            if (!this.isValidField(field)) continue;
+
+            validFieldCount++;
+            const scores = this.getScoresForField(field);
+            let bestScore = 0;
+            let bestFieldType = null;
+
+            for (const fieldType in scores) {
+                if (scores[fieldType] > bestScore) {
+                    bestScore = scores[fieldType];
+                    bestFieldType = fieldType;
+                }
             }
-            nextElement = nextElement.nextElementSibling;
+
+            if (bestFieldType && bestScore > 0) {
+                fieldBests.set(field, { bestFieldType, bestScore });
+            }
+        }
+
+        const detected = {};
+        const detectedScores = {};
+        for (const fieldType in this.fieldMappings) {
+            let bestField = null;
+            let bestScore = 0;
+
+            for (const [field, best] of fieldBests.entries()) {
+                if (best.bestFieldType === fieldType && best.bestScore > bestScore) {
+                    bestField = field;
+                    bestScore = best.bestScore;
+                }
+            }
+
+            if (bestField) {
+                detected[fieldType] = bestField;
+                detectedScores[fieldType] = bestScore;
+            }
+        }
+
+        const detectedTypes = Object.keys(detected).length;
+        const aggregateScore = Object.values(detectedScores).reduce((sum, score) => sum + score, 0);
+        const coverageScore = aggregateScore + detectedTypes * 5;
+
+        return {
+            detected,
+            coverageScore,
+            filledTypes: detectedTypes,
+            visibleFields: validFieldCount
+        };
+    }
+
+    isBetterDetectionResult(candidate, current) {
+        if (!candidate || candidate.filledTypes === 0) return false;
+        if (!current || current.filledTypes === 0) return true;
+        if (candidate.visibleFields > current.visibleFields) return true;
+        if (candidate.visibleFields === current.visibleFields) {
+            if (candidate.coverageScore > current.coverageScore) return true;
+            if (candidate.coverageScore === current.coverageScore && candidate.filledTypes > current.filledTypes) return true;
+        }
+        return false;
+    }
+
+    findLabelForField(field) {
+        // 1. Check for a label with a 'for' attribute that matches the field's id
+        if (field.id) {
+            const label = document.querySelector(`label[for="${field.id}"]`);
+            if (label) return label;
+        }
+
+        // 2. Check for a parent label
+        const parentLabel = field.closest('label');
+        if (parentLabel) return parentLabel;
+
+        // 3. Check for a sibling label
+        const parent = field.parentElement;
+        if (parent) {
+            const labels = parent.querySelectorAll('label');
+            if (labels.length === 1) return labels[0];
         }
 
         return null;
     }
 
-    isFieldDetected(field, detected) {
-        for (const fieldType in detected) {
-            if (detected[fieldType] === field) {
-                return true;
+    isValidField(element) {
+        if (!element) return false;
+        if (element.disabled || element.readOnly) return false;
+        if (element.type === 'hidden' || element.type === 'submit' || element.type === 'button') return false;
+        if (element.getAttribute('aria-hidden') === 'true') return false;
+        if (element.hasAttribute('hidden')) return false;
+        if (!element.isConnected) return false;
+
+        const computed = window.getComputedStyle(element);
+        if (computed.display === 'none' || computed.visibility === 'hidden' || computed.opacity === '0') return false;
+        if (!isNaN(parseFloat(computed.opacity)) && parseFloat(computed.opacity) < 0.1) return false;
+        const rect = element.getBoundingClientRect();
+        if ((rect.width < 1 && rect.height < 1)) return false;
+        if (!element.offsetParent && computed.position !== 'fixed') return false;
+        if ((computed.position === 'absolute' || computed.position === 'fixed')) {
+            const left = parseInt(computed.left, 10);
+            const top = parseInt(computed.top, 10);
+            if ((!isNaN(left) && left < -500) || (!isNaN(top) && top < -500)) return false;
+        }
+
+        const name = (element.name || '').toLowerCase();
+        const id = (element.id || '').toLowerCase();
+        const classes = (element.className || '').toLowerCase();
+
+        const honeypotKeywords = ['honeypot', 'honey', 'trap', 'robot', 'bot', 'spam', 'leaveblank', 'leave_blank', 'fake'];
+        if (honeypotKeywords.some(keyword => name.includes(keyword) || id.includes(keyword) || classes.includes(keyword))) {
+            return false;
+        }
+
+        if (element.dataset) {
+            const datasetValues = Object.values(element.dataset).join(' ').toLowerCase();
+            if (honeypotKeywords.some(keyword => datasetValues.includes(keyword))) {
+                return false;
             }
         }
-        return false;
-    }
 
-    isValidField(element) {
-        // Robustness: Comprehensive field validation
-        if (!element || !element.offsetParent) return false; // Hidden elements
-        if (element.disabled || element.readOnly) return false; // Disabled/readonly
-        if (element.type === 'hidden' || element.type === 'submit' || element.type === 'button') return false; // Wrong types
-        
-        // Robustness: Check computed styles for hidden elements
-        const computed = window.getComputedStyle(element);
-        if (computed.display === 'none' || computed.visibility === 'hidden') return false;
-        
+        const label = this.findLabelForField(element);
+        const labelText = (label ? label.textContent : '').toLowerCase();
+        if (labelText.includes('leave blank') || labelText.includes('do not fill') || labelText.includes('if you are human')) {
+            return false;
+        }
+        if (labelText.includes('do not') && (labelText.includes('fill') || labelText.includes('enter'))) {
+            return false;
+        }
+
+        // Check for honeypot fields (including Gravity Forms specific cases)
+        const parent = element.closest('.gfield');
+        if (parent) {
+            if (parent.classList.contains('gform_validation_container')) return false;
+            if (window.getComputedStyle(parent).display === 'none') return false;
+            const description = parent.querySelector('.gfield_description');
+            if (description) {
+                const descriptionText = description.textContent.toLowerCase();
+                if (descriptionText.includes('validation purposes') || descriptionText.includes('leave this field')) {
+                    return false;
+                }
+            }
+
+            const parentText = parent.textContent.toLowerCase();
+            if (honeypotKeywords.some(keyword => parentText.includes(keyword))) {
+                return false;
+            }
+            if (parent.classList.contains('gform_hidden')) return false;
+        }
+
+        const dataPurpose = (element.getAttribute('data-purpose') || '').toLowerCase();
+        const dataRole = (element.getAttribute('data-role') || '').toLowerCase();
+        const dataField = (element.getAttribute('data-field') || '').toLowerCase();
+        const attrConcat = `${dataPurpose} ${dataRole} ${dataField}`;
+        if (honeypotKeywords.some(keyword => attrConcat.includes(keyword))) {
+            return false;
+        }
+
         return true;
     }
 
@@ -211,6 +420,20 @@ class FormFiller {
                 this.log(`Error filling ${fieldType}:`, error);
                 results[fieldType] = false;
                 this.errors.push(`Failed to fill ${fieldType}: ${error.message}`);
+            }
+        }
+
+        const nameFallback = this.fillNameFieldFallbacks(profile, results);
+        if (nameFallback.firstNameFilled && !results.firstName) {
+            results.firstName = true;
+            if (nameFallback.firstField) {
+                this.filledFields.add(nameFallback.firstField);
+            }
+        }
+        if (nameFallback.lastNameFilled && !results.lastName) {
+            results.lastName = true;
+            if (nameFallback.lastField) {
+                this.filledFields.add(nameFallback.lastField);
             }
         }
 
@@ -268,14 +491,14 @@ class FormFiller {
     isMultiPartPhoneField(field) {
         // Check if this field appears to be part of a multi-part phone field
         const name = field.name || field.id || '';
-        const hasPhoneInName = name.toLowerCase().includes('phone');
-        const hasMultiPartPattern = name.includes(':1') || name.includes(':2') || name.includes(':3') ||
-                                   name.includes('_1') || name.includes('_2') || name.includes('_3');
-        const hasShortMaxLength = field.maxLength && field.maxLength <= 4;
-        const hasAutocomplete = field.getAttribute('autocomplete') && 
-                               field.getAttribute('autocomplete').startsWith('tel-');
+        const lowerName = name.toLowerCase();
+        const hasPhoneInName = lowerName.includes('phone');
+        const hasMultiPartPattern = lowerName.includes(':1') || lowerName.includes(':2') || lowerName.includes(':3') ||
+                                   lowerName.includes('_1') || lowerName.includes('_2') || lowerName.includes('_3') ||
+                                   lowerName.includes('[1]') || lowerName.includes('[2]') || lowerName.includes('[3]');
+        const hasShortMaxLength = field.maxLength && field.maxLength > 0 && field.maxLength <= 4;
 
-        return hasPhoneInName && (hasMultiPartPattern || hasShortMaxLength || hasAutocomplete);
+        return hasPhoneInName && (hasMultiPartPattern || hasShortMaxLength);
     }
 
     fillSelectField(field, value) {
@@ -340,7 +563,6 @@ class FormFiller {
 
     fillTextArea(field, value) {
         field.value = value;
-        field.focus();
         this.triggerEvents(field);
         return true;
     }
@@ -357,10 +579,16 @@ class FormFiller {
             value = this.formatPhoneForField(value, field);
         }
 
+        this.focusField(field);
         field.value = value;
-        field.focus();
+        this.setCaretToEnd(field);
         this.triggerEvents(field);
-        return true;
+
+        if (!this.fieldMatchesValue(field, value, fieldType)) {
+            this.simulateTyping(field, value, fieldType);
+        }
+
+        return this.fieldMatchesValue(field, value, fieldType);
     }
 
     getValueForFieldType(fieldType, profile) {
@@ -371,7 +599,8 @@ class FormFiller {
             phone: profile.phone,
             zipCode: profile.zipCode,
             message: this.buildMessage(profile),
-            preferredContact: profile.preferredContact
+            preferredContact: profile.preferredContact,
+            purposeOfContact: profile.purposeOfContact || 'Sales'
         };
 
         const value = mapping[fieldType] || '';
@@ -392,13 +621,33 @@ class FormFiller {
     formatPhoneForField(phone, field) {
         if (!phone) return '';
 
-        // Simple phone formatting - keep it basic for robustness
         const digits = phone.replace(/\D/g, '');
-        if (digits.length === 10) {
-            return `(${digits.slice(0,3)}) ${digits.slice(3,6)}-${digits.slice(6)}`;
+        if (!field) {
+            return digits;
         }
 
-        return phone;
+        const placeholder = (field.placeholder || '').toLowerCase();
+        const maxLength = field.maxLength || 0;
+
+        let formatted = digits;
+
+        if (digits.length === 10) {
+            if (placeholder.includes('(') || placeholder.includes(')')) {
+                formatted = digits.replace(/(\d{3})(\d{3})(\d{4})/, '($1) $2-$3');
+            }
+            else if (placeholder.includes('-') || maxLength === 12) {
+                formatted = digits.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3');
+            }
+            else if (placeholder.includes('.')) {
+                formatted = digits.replace(/(\d{3})(\d{3})(\d{4})/, '$1.$2.$3');
+            }
+        }
+
+        if (field.maxLength && field.maxLength > 0 && formatted.length > field.maxLength) {
+            formatted = formatted.slice(0, field.maxLength);
+        }
+
+        return formatted;
     }
 
     isValidEmail(email) {
@@ -408,55 +657,42 @@ class FormFiller {
     }
 
     triggerEvents(field) {
-        // Robustness: Comprehensive event triggering for form compatibility
-        const events = ['input', 'change', 'blur', 'keyup', 'focus'];
-        
-        events.forEach(eventType => {
-            try {
-                field.dispatchEvent(new Event(eventType, { bubbles: true }));
-            } catch (e) {
-                this.log(`Event trigger error for ${eventType}:`, e);
-            }
+        if (!field) return;
+
+        this.focusField(field);
+
+        const rawChar = field.value ? field.value[field.value.length - 1] : '0';
+        const keyChar = rawChar || '0';
+        const isDigit = /\d/.test(keyChar);
+        const keyCode = keyChar.charCodeAt(0) || 48;
+        const code = isDigit ? `Digit${keyChar}` : `Key${keyChar.toUpperCase()}`;
+        ['keydown', 'keypress', 'keyup'].forEach(type => {
+            this.dispatchKeyboardEvent(field, type, keyChar, code, keyCode);
         });
 
-        // Robustness: Modern InputEvent for better compatibility
         try {
-            field.dispatchEvent(new InputEvent('input', { 
-                bubbles: true, 
+            this.safeDispatch(field, new InputEvent('input', {
+                bubbles: true,
                 cancelable: true,
-                data: field.value
+                data: field.value,
+                inputType: 'insertFromPaste'
             }));
         } catch (e) {
             this.log('InputEvent error:', e);
+            this.safeDispatch(field, new Event('input', { bubbles: true }));
+        }
+
+        this.safeDispatch(field, new Event('change', { bubbles: true }));
+
+        try {
+            field.blur();
+        } catch (e) {
+            this.log('Blur error:', e);
+            this.safeDispatch(field, new Event('blur', { bubbles: false }));
         }
     }
 
-    scrollToFirstField() {
-        const firstField = this.filledFields.values().next().value;
-        if (firstField) {
-            firstField.scrollIntoView({ 
-                behavior: 'smooth', 
-                block: 'center',
-                inline: 'center'
-            });
-            
-            // Visual feedback
-            this.highlightField(firstField);
-        }
-    }
 
-    highlightField(field) {
-        const originalOutline = field.style.outline;
-        const originalTransition = field.style.transition;
-
-        field.style.transition = 'outline 0.3s ease';
-        field.style.outline = '3px solid #4CAF50';
-
-        setTimeout(() => {
-            field.style.outline = originalOutline;
-            field.style.transition = originalTransition;
-        }, 2000);
-    }
 
     async handleMultiPartPhone(phone) {
         if (!phone) return 0;
@@ -555,11 +791,11 @@ class FormFiller {
         }
 
         if (filledCount === 0) {
-            this.log('No multi-part phone fields found or fillable');
-            // Debug: list all phone-related fields on the page
-            const allPhoneFields = document.querySelectorAll('input[name*="phone"], input[id*="phone"], input[autocomplete^="tel"]');
-            this.log('All phone-related fields on page:', Array.from(allPhoneFields).map(f => ({
-                name: f.name,
+        this.log('No multi-part phone fields found or fillable');
+        // Debug: list all phone-related fields on the page
+        const allPhoneFields = document.querySelectorAll('input[name*="phone"], input[id*="phone"], input[autocomplete^="tel"]');
+        this.log('All phone-related fields on page:', Array.from(allPhoneFields).map(f => ({
+            name: f.name,
                 id: f.id,
                 autocomplete: f.getAttribute('autocomplete'),
                 maxLength: f.maxLength,
@@ -568,6 +804,59 @@ class FormFiller {
         }
 
         return filledCount;
+    }
+
+    getDatasetText(field) {
+        if (!field || !field.dataset) return '';
+        const values = [];
+        for (const value of Object.values(field.dataset)) {
+            if (typeof value === 'string') {
+                values.push(value.toLowerCase());
+            }
+        }
+        return values.join(' ');
+    }
+
+    getAssociatedText(field, attribute) {
+        if (!field) return '';
+        const attrValue = field.getAttribute(attribute);
+        if (!attrValue) return '';
+
+        const ids = attrValue.split(/\s+/).filter(Boolean);
+        if (ids.length === 0) return '';
+
+        const fragments = [];
+        ids.forEach(id => {
+            const element = document.getElementById(id);
+            if (element && element.textContent) {
+                fragments.push(element.textContent.toLowerCase());
+            }
+        });
+
+        return fragments.join(' ');
+    }
+
+    getContainerLabelText(field) {
+        if (!field) return '';
+
+        const segments = new Set();
+        const labelContainerSelectors = ['.gfield_label', '.field-label', '.form-label', 'label'];
+        const containers = [
+            field.closest('.gfield'),
+            field.closest('.form-field'),
+            field.closest('[data-field-label]')
+        ].filter(Boolean);
+
+        containers.forEach(container => {
+            labelContainerSelectors.forEach(selector => {
+                const labelEl = container.querySelector(selector);
+                if (labelEl && labelEl.textContent) {
+                    segments.add(labelEl.textContent.toLowerCase());
+                }
+            });
+        });
+
+        return Array.from(segments).join(' ');
     }
 
     detectPhoneFieldsByMaxLength() {
@@ -611,6 +900,176 @@ class FormFiller {
         this.errors = [];
         this.fieldCache.clear();
         this.allFormElements = null;
+    }
+
+    focusField(field) {
+        if (!field) return;
+        try {
+            field.focus({ preventScroll: true });
+        } catch (e) {
+            try {
+                field.focus();
+            } catch (focusError) {
+                this.log('Focus error:', focusError);
+            }
+        }
+    }
+
+    setCaretToEnd(field) {
+        if (!field) return;
+        const valueLength = field.value.length;
+        try {
+            if (typeof field.setSelectionRange === 'function') {
+                field.setSelectionRange(valueLength, valueLength);
+            }
+        } catch (e) {
+            this.log('setSelectionRange error:', e);
+        }
+    }
+
+    safeDispatch(field, event) {
+        if (!field || !event) return;
+        try {
+            field.dispatchEvent(event);
+        } catch (e) {
+            this.log(`Event dispatch error for ${event.type}:`, e);
+        }
+    }
+
+    dispatchKeyboardEvent(field, type, char, codeOverride = null, keyCodeOverride = null) {
+        if (!field) return;
+        const key = char || '0';
+        const isDigit = /\d/.test(key);
+        const keyCode = keyCodeOverride || key.charCodeAt(0) || 48;
+        const code = codeOverride || (isDigit ? `Digit${key}` : `Key${key.toUpperCase()}`);
+        try {
+            const keyboardEvent = new KeyboardEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                key,
+                code,
+                charCode: keyCode,
+                keyCode
+            });
+            field.dispatchEvent(keyboardEvent);
+        } catch (e) {
+            this.log(`KeyboardEvent error for ${type}:`, e);
+        }
+    }
+
+    fieldMatchesValue(field, expectedValue, fieldType) {
+        if (!field) return false;
+        const currentValue = field.value || '';
+        if (fieldType === 'phone') {
+            return this.normalizePhoneValue(currentValue) === this.normalizePhoneValue(expectedValue);
+        }
+        return currentValue === expectedValue;
+    }
+
+    normalizePhoneValue(value) {
+        return (value || '').replace(/\D/g, '');
+    }
+
+    simulateTyping(field, value, fieldType) {
+        if (!field) return;
+        const targetValue = value || '';
+        this.focusField(field);
+        field.value = '';
+        this.setCaretToEnd(field);
+
+        for (const char of targetValue.split('')) {
+            this.dispatchKeyboardEvent(field, 'keydown', char);
+            this.dispatchKeyboardEvent(field, 'keypress', char);
+            field.value = `${field.value}${char}`;
+            this.setCaretToEnd(field);
+            try {
+                field.dispatchEvent(new InputEvent('input', {
+                    bubbles: true,
+                    cancelable: true,
+                    data: char,
+                    inputType: 'insertText'
+                }));
+            } catch (e) {
+                this.log('InputEvent error during simulateTyping:', e);
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            this.dispatchKeyboardEvent(field, 'keyup', char);
+        }
+
+        // Final normalization for phone fields if formatting injected characters
+        if (fieldType === 'phone' && !this.fieldMatchesValue(field, targetValue, fieldType)) {
+            field.value = targetValue;
+            this.setCaretToEnd(field);
+        }
+
+        this.safeDispatch(field, new Event('change', { bubbles: true }));
+        try {
+            field.blur();
+        } catch (e) {
+            this.log('Blur error during simulateTyping:', e);
+            this.safeDispatch(field, new Event('blur', { bubbles: false }));
+        }
+    }
+
+    fillNameFieldFallbacks(profile, results) {
+        const outcome = {
+            firstNameFilled: false,
+            lastNameFilled: false,
+            firstField: null,
+            lastField: null
+        };
+
+        if (!profile) {
+            return outcome;
+        }
+
+        const needFirst = !results.firstName && profile.firstName;
+        const needLast = !results.lastName && profile.lastName;
+
+        if (!needFirst && !needLast) {
+            return outcome;
+        }
+
+        const containerSelectors = [
+            '.ginput_container_name',
+            '.ginput_container--name',
+            '.name-field',
+            '.name-container',
+            '.contact-name-group'
+        ];
+
+        const containers = new Set();
+        containerSelectors.forEach(selector => {
+            document.querySelectorAll(selector).forEach(node => containers.add(node));
+        });
+
+        containers.forEach(container => {
+            if (needFirst && !outcome.firstNameFilled) {
+                const firstInput = container.querySelector('input[name*="first" i], input[id*="first" i], input[data-field*="first" i], input[data-name*="first" i]');
+                if (firstInput && this.isValidField(firstInput)) {
+                    firstInput.value = profile.firstName;
+                    this.focusField(firstInput);
+                    this.setCaretToEnd(firstInput);
+                    this.triggerEvents(firstInput);
+                    outcome.firstNameFilled = true;
+                    outcome.firstField = firstInput;
+                }
+            }
+
+            if (needLast && !outcome.lastNameFilled) {
+                const lastInput = container.querySelector('input[name*="last" i], input[id*="last" i], input[data-field*="last" i], input[data-name*="last" i]');
+                if (lastInput && this.isValidField(lastInput)) {
+                    lastInput.value = profile.lastName;
+                    this.focusField(lastInput);
+                    this.setCaretToEnd(lastInput);
+                    this.triggerEvents(lastInput);
+                    outcome.lastNameFilled = true;
+                    outcome.lastField = lastInput;
+                }
+            }
+        });
+
+        return outcome;
     }
 
     log(...args) {

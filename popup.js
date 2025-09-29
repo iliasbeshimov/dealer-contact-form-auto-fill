@@ -13,6 +13,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const statusText = document.getElementById('statusText');
     const profileInfo = document.getElementById('profileInfo');
     const detectedForms = document.getElementById('detectedForms');
+    const previewBtn = document.getElementById('previewBtn');
 
     // Initialize popup
     init();
@@ -26,9 +27,11 @@ document.addEventListener('DOMContentLoaded', function() {
         if (savedProfile) {
             displayProfile(savedProfile);
             fillFormBtn.disabled = false;
+            previewBtn.disabled = false;
         } else {
             showStatus('No profile found. Please set up your information first.', 'error');
             fillFormBtn.disabled = true;
+            previewBtn.disabled = true;
         }
 
         // Restore UI state (which view was open)
@@ -47,6 +50,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Event Listeners
     fillFormBtn.addEventListener('click', handleFillForm);
+    previewBtn.addEventListener('click', handlePreviewForm);
     setupBtn.addEventListener('click', showSetupView);
     backBtn.addEventListener('click', showMainView);
     cancelBtn.addEventListener('click', showMainView);
@@ -92,6 +96,22 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
+    async function handlePreviewForm() {
+        try {
+            const tabs = await chrome.tabs.query({active: true, currentWindow: true});
+            const tab = tabs[0];
+            const profile = await loadProfile();
+            if (!profile) {
+                showStatus('No profile found. Please set up your information first.', 'error');
+                return;
+            }
+            await chrome.tabs.sendMessage(tab.id, {action: "previewForm", profile: profile});
+        } catch (error) {
+            console.error('Preview form error:', error);
+            showStatus('Error previewing form. Please try again.', 'error');
+        }
+    }
+
     async function handleSaveProfile(event) {
         event.preventDefault();
         
@@ -127,16 +147,21 @@ document.addEventListener('DOMContentLoaded', function() {
             const tabs = await chrome.tabs.query({active: true, currentWindow: true});
             const tab = tabs[0];
 
-            const results = await chrome.scripting.executeScript({
-                target: {tabId: tab.id},
-                function: detectContactForms
-            });
+            if (!tab || tab.status !== 'complete') {
+                return;
+            }
 
-            const forms = results[0].result;
+            const forms = await chrome.tabs.sendMessage(tab.id, {action: "getDetectedForms"});
+
             if (forms && forms.length > 0) {
                 displayDetectedForms(forms);
             }
         } catch (error) {
+            // Gracefully ignore missing content scripts (e.g., chrome:// pages)
+            if (error && error.message && error.message.includes('Could not establish connection')) {
+                console.debug('Form detection skipped: no content script for this page');
+                return;
+            }
             console.error('Form detection error:', error);
         }
     }
@@ -312,46 +337,3 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 });
-
-// Content script function for form detection (injected into page)
-function detectContactForms() {
-    const forms = [];
-    const formElements = document.querySelectorAll('form');
-    
-    formElements.forEach(form => {
-        const inputs = form.querySelectorAll('input:not([type="hidden"]), textarea, select');
-        if (inputs.length === 0) return;
-        
-        const fieldNames = Array.from(inputs).map(input => 
-            (input.name || input.id || input.placeholder || input.getAttribute('aria-label') || '').toLowerCase()
-        ).join(' ');
-        
-        // Check if this looks like a contact form
-        const contactKeywords = ['email', 'name', 'phone', 'contact', 'message', 'comment', 'inquiry', 'first', 'last'];
-        const hasContactFields = contactKeywords.some(keyword => 
-            fieldNames.includes(keyword)
-        );
-        
-        if (hasContactFields && inputs.length >= 2) {
-            let formType = 'Contact';
-            
-            // Determine form type based on field names
-            if (fieldNames.includes('vehicle') || fieldNames.includes('model') || fieldNames.includes('make')) {
-                formType = 'Vehicle Inquiry';
-            } else if (fieldNames.includes('service') || fieldNames.includes('appointment') || fieldNames.includes('repair')) {
-                formType = 'Service Request';
-            } else if (fieldNames.includes('parts') || fieldNames.includes('part')) {
-                formType = 'Parts Request';
-            } else if (fieldNames.includes('financing') || fieldNames.includes('credit') || fieldNames.includes('loan')) {
-                formType = 'Finance Inquiry';
-            }
-            
-            forms.push({
-                type: formType,
-                fieldsCount: inputs.length
-            });
-        }
-    });
-    
-    return forms;
-}

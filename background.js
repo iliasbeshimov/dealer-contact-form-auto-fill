@@ -4,7 +4,7 @@
 chrome.runtime.onInstalled.addListener((details) => {
     if (details.reason === 'install') {
         console.log('Dealer AutoFill Extension installed');
-        
+
         // Set default settings
         chrome.storage.local.set({
             settings: {
@@ -22,6 +22,12 @@ chrome.runtime.onInstalled.addListener((details) => {
     } else if (details.reason === 'update') {
         console.log('Dealer AutoFill Extension updated');
     }
+
+    registerContextMenu();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+    registerContextMenu();
 });
 
 // Handle messages from content scripts and popup
@@ -53,13 +59,27 @@ chrome.action.onClicked.addListener((tab) => {
     console.log('Extension icon clicked for tab:', tab.url);
 });
 
-// Context menu for right-click autofill
-chrome.contextMenus.create({
-    id: 'autofillForm',
-    title: 'AutoFill Contact Form',
-    contexts: ['page'],
-    documentUrlPatterns: ['http://*/*', 'https://*/*']
-});
+function registerContextMenu() {
+    try {
+        chrome.contextMenus.remove('autofillForm', () => {
+            // ignore errors about missing menu
+            chrome.runtime.lastError;
+        });
+    } catch (e) {
+        console.warn('Context menu removal error:', e);
+    }
+
+    chrome.contextMenus.create({
+        id: 'autofillForm',
+        title: 'AutoFill Contact Form',
+        contexts: ['page'],
+        documentUrlPatterns: ['http://*/*', 'https://*/*']
+    }, () => {
+        if (chrome.runtime.lastError) {
+            console.warn('Context menu creation skipped:', chrome.runtime.lastError.message);
+        }
+    });
+}
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (info.menuItemId === 'autofillForm') {
@@ -119,21 +139,11 @@ async function handleTriggerAutofill(tab) {
         
         const fillResult = results[0].result;
         
-        // Show notification
+        // Surface status via console logging instead of desktop notifications
         if (fillResult.success) {
-            chrome.notifications.create({
-                type: 'basic',
-                iconUrl: 'icons/icon48.png',
-                title: 'AutoFill Success!',
-                message: `Filled ${fillResult.fieldsCount} fields successfully`
-            });
+            console.log('[Dealer AutoFill] Autofill completed:', fillResult);
         } else {
-            chrome.notifications.create({
-                type: 'basic',
-                iconUrl: 'icons/icon48.png',
-                title: 'AutoFill Failed',
-                message: fillResult.message || 'No compatible forms found'
-            });
+            console.warn('[Dealer AutoFill] Autofill failed:', fillResult.message || 'No compatible forms found');
         }
         
         // Log activity
@@ -147,13 +157,6 @@ async function handleTriggerAutofill(tab) {
         
     } catch (error) {
         console.error('Autofill trigger error:', error);
-        
-        chrome.notifications.create({
-            type: 'basic',
-            iconUrl: 'icons/icon48.png',
-            title: 'AutoFill Error',
-            message: 'Failed to autofill form. Please try again.'
-        });
     }
 }
 
